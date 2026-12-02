@@ -50,7 +50,18 @@ class ExcelStreamWriter {
       '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
       '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
       '<sheetData>';
-  static const String _worksheetSuffix = '</sheetData></worksheet>';
+  static const String _sheetDataEnd = '</sheetData>';
+  static const String _worksheetEnd = '</worksheet>';
+
+  /// Workbook-level defined names, in the order they were added: name → reference.
+  final Map<String, String> _definedNames = {};
+
+  /// A defined name Excel accepts: a letter, `_` or `\` first, then letters,
+  /// digits, `_` and `.`; not a cell reference such as `A1` or `R1C1`.
+  static final RegExp _definedNamePattern =
+      RegExp(r'^[A-Za-z_\\][A-Za-z0-9_.]*$');
+  static final RegExp _cellReferencePattern =
+      RegExp(r'^([A-Za-z]{1,3}[0-9]+|[Rr][0-9]*[Cc][0-9]*)$');
 
   // ── Style registries ──────────────────────────────────────────────
   // Index 0 in each list is the default (unstyled) entry.
@@ -133,9 +144,68 @@ class ExcelStreamWriter {
   }
 
   void _closeSheetEntry() {
-    _activeSheet.buffer.write(_worksheetSuffix);
+    _activeSheet.buffer.write(_worksheetSuffix(_activeSheet));
     _flushSheet();
     _zip!.endEntry();
+  }
+
+  /// The end of a sheet's XML: the sheet data closed, its list validations,
+  /// the worksheet closed.
+  static String _worksheetSuffix(_StreamSheet sheet) {
+    final validations = sheet.listValidations;
+    if (validations.isEmpty) return '$_sheetDataEnd$_worksheetEnd';
+    final buf = StringBuffer(_sheetDataEnd);
+    buf.write('<dataValidations count="${validations.length}">');
+    for (final validation in validations) {
+      buf.write('<dataValidation type="list" allowBlank="1" '
+          'showInputMessage="1" showErrorMessage="1"');
+      if (validation.allowOtherValues) buf.write(' errorStyle="warning"');
+      buf.write(' sqref="${_escapeXmlStream(validation.sqref)}">');
+      buf.write(
+          '<formula1>${_escapeXmlStream(validation.formula)}</formula1>');
+      buf.write('</dataValidation>');
+    }
+    buf.write('</dataValidations>');
+    buf.write(_worksheetEnd);
+    return buf.toString();
+  }
+
+  /// Adds a drop-down to the cells [sqref] of the active sheet
+  /// (`"C2:C1048576"`, several ranges separated by spaces): they take a value
+  /// of [listFormula], a defined name ([addDefinedName]) or a range such as
+  /// `Parameters!$B$3:$B$13`. Blank cells stay allowed. A value outside the
+  /// list is refused, or with [allowOtherValues] only warned about. Written
+  /// when the sheet closes, so it can be added at any time while the sheet is
+  /// active.
+  void addListValidation(String sqref, String listFormula,
+      {bool allowOtherValues = false}) {
+    _checkWritable();
+    if (sqref.trim().isEmpty) {
+      throw ArgumentError.value(sqref, 'sqref', 'must name a range');
+    }
+    if (listFormula.trim().isEmpty) {
+      throw ArgumentError.value(listFormula, 'listFormula', 'must name a list');
+    }
+    _activeSheet.listValidations
+        .add(_ListValidation(sqref, listFormula, allowOtherValues));
+  }
+
+  /// Adds the workbook-level defined name [name] for [reference] (an absolute
+  /// range such as `Parameters!$B$3:$B$13`; quote a sheet name with spaces:
+  /// `'My sheet'!$A$1:$A$9`), for formulas and list validations. Written with
+  /// the workbook part, so it can be added at any time before [finish] or
+  /// [encode].
+  void addDefinedName(String name, String reference) {
+    _checkWritable();
+    if (!_definedNamePattern.hasMatch(name) ||
+        _cellReferencePattern.hasMatch(name)) {
+      throw ArgumentError.value(name, 'name', 'is not a valid defined name');
+    }
+    if (_definedNames.keys
+        .any((existing) => existing.toLowerCase() == name.toLowerCase())) {
+      throw ArgumentError.value(name, 'name', 'is already defined');
+    }
+    _definedNames[name] = reference;
   }
 
   /// Streamed mode only: closes the last sheet and writes the workbook
@@ -452,6 +522,15 @@ class ExcelStreamWriter {
       buf.write('<sheet name="${_escapeXmlStream(_sheets[i].name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>');
     }
     buf.write('</sheets>');
+    if (_definedNames.isNotEmpty) {
+      buf.write('<definedNames>');
+      for (final MapEntry(key: name, value: reference)
+          in _definedNames.entries) {
+        buf.write('<definedName name="${_escapeXmlStream(name)}">'
+            '${_escapeXmlStream(reference)}</definedName>');
+      }
+      buf.write('</definedNames>');
+    }
     buf.write('</workbook>');
     return buf.toString();
   }
@@ -614,7 +693,7 @@ class ExcelStreamWriter {
     final buf = StringBuffer();
     buf.write(_worksheetPrefix);
     buf.write(sheet.buffer);
-    buf.write(_worksheetSuffix);
+    buf.write(_worksheetSuffix(sheet));
     return buf.toString();
   }
 
@@ -641,7 +720,21 @@ class _StreamSheet {
   final StringBuffer buffer = StringBuffer();
   int rowCount = 0;
 
+  /// The list validations ([ExcelStreamWriter.addListValidation]), written
+  /// after the sheet data when the sheet closes.
+  final List<_ListValidation> listValidations = [];
+
   _StreamSheet(this.name);
+}
+
+/// A drop-down on a range of a sheet: the cells take a value of [formula]
+/// (a defined name or a range).
+class _ListValidation {
+  final String sqref;
+  final String formula;
+  final bool allowOtherValues;
+
+  const _ListValidation(this.sqref, this.formula, this.allowOtherValues);
 }
 
 /// Internal cellXf record for style deduplication.

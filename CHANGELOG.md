@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - 2026-12-03
+### Added
+- `ExcelStreamWriter.addDefinedName(name, reference)`: workbook-level defined names (`<definedNames>` in `workbook.xml`), e.g. a list of allowed values on a parameters sheet. A name Excel would refuse (a cell reference, a leading digit, a space) or one defined twice throws an `ArgumentError`.
+- `ExcelStreamWriter.addListValidation(sqref, listFormula, {allowOtherValues})`: a drop-down on a range of the active sheet, taking the values of a defined name or a range. Blank cells stay allowed; a value outside the list is refused, or only warned about with `allowOtherValues`. Written after the sheet data when the sheet closes, in memory (`encode`) and streamed (`finish`) alike.
+
 ## [1.4.1] - 2026-10-30
 ### Fixed
 - Excel asked to repair every workbook written by `ExcelStreamWriter.streamed` or `XlsxCellPatcher` ("We found a problem with some content"): their sheets were opened with `large: true`, and Excel refuses a part whose local header announces zip64 sizes it does not need, even when the central record matches. Sheets are now written without zip64; a sheet past 4 GiB throws a `StateError` (Excel could not open it anyway).
